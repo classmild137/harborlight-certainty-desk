@@ -44,6 +44,7 @@ def publish(source_path, dest_dir):
             staging.flush()
             os.fsync(staging.fileno())
         os.replace(staging_path, final_path)
+        os.chmod(final_path, 0o644)
     except BaseException:
         try:
             os.unlink(staging_path)
