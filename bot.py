@@ -52,8 +52,8 @@ ASK_MIN, ASK_MAX = 0.965, 0.9985
 MAX_SPREAD = 0.004
 MIN_VOL24 = 30_000.0
 MIN_DAYS, MAX_DAYS = 0.5, 9.0
-MAX_POSITIONS = 18
-PER_POSITION_FRAC = 0.0014      # ~0.14% of equity per contract
+MAX_POSITIONS = 60
+PER_POSITION_FRAC = 0.0005      # ~0.05% of equity per contract, wider basket
 TOTAL_FRAC = 0.030              # hard cap on gross exposure
 CUT_DROP = 0.035                # bid this far below entry -> exit
 LOCK_BID = 0.999                # bank convergence here
@@ -119,7 +119,7 @@ class Venue:
             input=cfg.encode(), capture_output=True, timeout=200)
         text = out.stdout.decode("utf-8", "replace")
         payload, _, code = text.rpartition("\n")
-        if code.strip() not in ("200", "201"):
+        if code.strip() not in ("200", "201", "202"):
             raise RuntimeError(f"{method} {path} -> {code.strip()} {payload[:300]}")
         return json.loads(payload) if payload.strip() else {}
 
@@ -332,13 +332,28 @@ class Bot:
                 break
             entry = self.state["entries"].get(sym)
             if sym in positions:
-                # Second tranche, a day later, only if still calm.
-                if (entry and not entry.get("full")
-                        and time.time() - entry["ts"] >= 20 * 3600
-                        and row["ask"] <= entry["ask"] + 0.004):
-                    qty = int(target * 0.5 / row["ask"])
-                    if qty >= 5 and self.send(sym, "buy", str(qty), "tranche 2"):
-                        entry["full"] = True
+                # Staged top-ups, each re-checked for calm: tranche 2 a
+                # day after entry, tranche 3 a day after that. Quarter
+                # of target each, so entry stays gradual while the
+                # basket widens at smaller per-contract size.
+                stage = entry.get("stage", 1) if entry else 0
+                due = (
+                    entry and not entry.get("full")
+                    and row["ask"] <= entry["ask"] + 0.004
+                    and ((stage == 1
+                          and time.time() - entry["ts"] >= 20 * 3600)
+                         or (stage == 2
+                             and time.time() - entry.get("ts2", 0) >= 24 * 3600)))
+                if due:
+                    qty = int(target * 0.25 / row["ask"])
+                    if qty >= 5 and self.send(sym, "buy", str(qty),
+                                              f"tranche {stage + 1}"):
+                        if stage == 1:
+                            entry["stage"] = 2
+                            entry["ts2"] = time.time()
+                        else:
+                            entry["stage"] = 3
+                            entry["full"] = True
                         gross += qty * row["ask"]
                         self.save()
                 continue

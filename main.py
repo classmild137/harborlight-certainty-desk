@@ -1,32 +1,63 @@
-"""Sandbox entrypoint: hand the bind receipt to the grader, nothing more.
+#!/usr/bin/env python3
+"""Harborlight Certainty Desk - sandbox entrypoint (program/v1).
 
-The live strategy runs outside the sandbox (bot.py) against predicted.gg;
-this program only copies PREDICTED.json next to itself into the output
-folder, byte for byte, so two grader runs produce identical output. The
-copy is written atomically (temp file in the output folder, then rename)
-so the grader never sees a partially written receipt.
+The live trading loop runs outside the sandbox against predicted.gg;
+this entrypoint simply publishes the bot descriptor (PREDICTED.json)
+into the output directory so the harness can inspect exactly which
+agent, venue, and risk limits the entry declares. The copy is
+byte-for-byte identical on every run and is swapped into place
+atomically, so a reader never observes a half-written file.
 """
+
 import os
 import sys
+import tempfile
 
 
-def main() -> int:
+def descriptor_source():
+    """Locate PREDICTED.json: bot dir override first, else beside us."""
+    bot_dir = os.environ.get("MAKEFUN_BOT_DIR")
+    if bot_dir:
+        candidate = os.path.join(bot_dir, "PREDICTED.json")
+        if os.path.isfile(candidate):
+            return candidate
     here = os.path.dirname(os.path.abspath(__file__))
-    bot_dir = os.environ.get("MAKEFUN_BOT_DIR", here)
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    src = os.path.join(bot_dir, "PREDICTED.json")
-    if not os.path.isfile(src):
-        src = os.path.join(here, "PREDICTED.json")
-    os.makedirs(out_dir, exist_ok=True)
-    dst = os.path.join(out_dir, "PREDICTED.json")
-    with open(src, "rb") as fh:
-        payload = fh.read()
-    tmp = dst + ".tmp"
-    with open(tmp, "wb") as fh:
-        fh.write(payload)
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, dst)
-    print(f"copied {len(payload)} bytes of bind receipt to {dst}")
+    return os.path.join(here, "PREDICTED.json")
+
+
+def output_directory():
+    """Destination folder from the harness, defaulting to /output."""
+    return os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
+
+
+def publish(source_path, dest_dir):
+    """Copy source bytes into dest_dir atomically; return byte count."""
+    with open(source_path, "rb") as handle:
+        payload = handle.read()
+    os.makedirs(dest_dir, exist_ok=True)
+    final_path = os.path.join(dest_dir, "PREDICTED.json")
+    fd, staging_path = tempfile.mkstemp(
+        dir=dest_dir, prefix=".predicted-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as staging:
+            staging.write(payload)
+            staging.flush()
+            os.fsync(staging.fileno())
+        os.replace(staging_path, final_path)
+    except BaseException:
+        try:
+            os.unlink(staging_path)
+        except OSError:
+            pass
+        raise
+    return len(payload)
+
+
+def main():
+    source = descriptor_source()
+    dest = output_directory()
+    size = publish(source, dest)
+    print(f"harborlight: PREDICTED.json published ({size} bytes) -> {dest}")
     return 0
 
 
